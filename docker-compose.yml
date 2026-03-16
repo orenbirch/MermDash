@@ -1,0 +1,87 @@
+services:
+  backend:
+    build:
+      context: ./docker/backend
+      dockerfile: Dockerfile
+      args:
+        - REPO_URL=https://github.com/langtind/MermaidDash.git
+        - REPO_BRANCH=main
+    image: mermaiddash-backend:local
+    container_name: mermaiddash-backend
+    environment:
+      - DATABASE_URL=file:/app/prisma/dev.db
+      - PORT=8000
+      - NODE_ENV=production
+      - AUTH_MODE=${AUTH_MODE:-local}
+      - TRUST_PROXY=${TRUST_PROXY:-1}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:6767}
+      - JWT_SECRET=${JWT_SECRET}
+      - CSRF_SECRET=${CSRF_SECRET}
+      - JWT_ACCESS_EXPIRES_IN=${JWT_ACCESS_EXPIRES_IN:-15m}
+      - JWT_REFRESH_EXPIRES_IN=${JWT_REFRESH_EXPIRES_IN:-7d}
+      - ENABLE_REFRESH_TOKEN_ROTATION=${ENABLE_REFRESH_TOKEN_ROTATION:-true}
+      - ENABLE_AUDIT_LOGGING=${ENABLE_AUDIT_LOGGING:-false}
+      - UPDATE_CHECK_OUTBOUND=${UPDATE_CHECK_OUTBOUND:-true}
+      # OIDC - only needed when AUTH_MODE=hybrid or oidc_enforced
+      # - OIDC_PROVIDER_NAME=${OIDC_PROVIDER_NAME}
+      # - OIDC_ISSUER_URL=${OIDC_ISSUER_URL}
+      # - OIDC_CLIENT_ID=${OIDC_CLIENT_ID}
+      # - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET}
+      # - OIDC_REDIRECT_URI=${OIDC_REDIRECT_URI}
+    volumes:
+      - backend-data:/app/prisma
+    networks:
+      - mermaiddash-network
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('http').get('http://localhost:8000/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  frontend:
+    build:
+      context: ./docker/frontend
+      dockerfile: Dockerfile
+      args:
+        - REPO_URL=https://github.com/langtind/MermaidDash.git
+        - REPO_BRANCH=main
+    image: mermaiddash-frontend:local
+    container_name: mermaiddash-frontend
+    ports:
+      - "${LISTEN_PORT:-6767}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - mermaiddash-network
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--quiet",
+          "--tries=1",
+          "--spider",
+          "http://localhost:80",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+networks:
+  mermaiddash-network:
+    driver: bridge
+
+volumes:
+  backend-data:
+    driver: local
