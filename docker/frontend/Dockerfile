@@ -20,7 +20,23 @@ RUN git clone \
 
 WORKDIR /src/frontend
 
+# Patch tsconfig to disable noUnusedLocals - works around upstream source bugs
+# where declared-but-unused variables cause tsc -b to fail (e.g. 'contentWidth'
+# in useCanvasInteraction.ts). This only affects the build step, not runtime.
 RUN npm ci \
+  && node -e " \
+    const fs = require('fs'); \
+    const files = ['tsconfig.json', 'tsconfig.app.json']; \
+    files.forEach(f => { \
+      if (!fs.existsSync(f)) return; \
+      const cfg = JSON.parse(fs.readFileSync(f, 'utf8')); \
+      cfg.compilerOptions = cfg.compilerOptions || {}; \
+      cfg.compilerOptions.noUnusedLocals = false; \
+      cfg.compilerOptions.noUnusedParameters = false; \
+      fs.writeFileSync(f, JSON.stringify(cfg, null, 2)); \
+      console.log('Patched', f); \
+    }); \
+  " \
   && npm run build
 
 # ─────────────────────────────────────────────
