@@ -35,7 +35,8 @@ RUN npm prune --production
 # ─────────────────────────────────────────────
 FROM node:20-alpine AS production
 
-RUN apk add --no-cache dumb-init \
+# su-exec allows the entrypoint to drop from root -> appuser after fixing perms
+RUN apk add --no-cache dumb-init su-exec \
   && addgroup -S appgroup \
   && adduser -S appuser -G appgroup
 
@@ -47,15 +48,18 @@ COPY --from=builder /src/backend/node_modules ./node_modules
 COPY --from=builder /src/backend/prisma       ./prisma
 COPY --from=builder /src/backend/package.json ./package.json
 
-# Copy entrypoint
+# Copy entrypoint - owned by root, executable
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh \
-  && chown -R appuser:appgroup /app
+RUN chmod +x /entrypoint.sh
+
+# /app/prisma is a volume mount point - pre-create with correct ownership
+RUN chown -R appuser:appgroup /app
 
 VOLUME ["/app/prisma"]
 
 EXPOSE 8000
 
-USER appuser
+# Run as root so entrypoint can fix volume permissions, then drops to appuser
+USER root
 
 ENTRYPOINT ["/usr/bin/dumb-init", "--", "/entrypoint.sh"]

@@ -1,32 +1,57 @@
 #!/bin/sh
 set -e
 
-echo "[entrypoint] Resolving secrets..."
+# ─── If running as root, fix volume permissions then re-exec as appuser ───────
+if [ "$(id -u)" = "0" ]; then
+  echo "[entrypoint] Running as root - fixing volume permissions..."
+  chown -R appuser:appgroup /app/prisma
+  chmod 750 /app/prisma
+  echo "[entrypoint] Re-executing as appuser..."
+  exec su-exec appuser "$0" "$@"
+fi
 
-# Resolve JWT_SECRET - fail fast if missing in production
-if [ -z "$JWT_SECRET" ]; then
-  if [ "$NODE_ENV" = "production" ]; then
+echo "[entrypoint] Running as $(id -un) (uid=$(id -u))"
+
+# ─── Validate required secrets ────────────────────────────────────────────────
+if [ -z "${JWT_SECRET:-}" ]; then
+  if [ "${NODE_ENV:-}" = "production" ]; then
     echo "[entrypoint] ERROR: JWT_SECRET must be set in production" >&2
     exit 1
   fi
   echo "[entrypoint] WARNING: JWT_SECRET not set, auto-generating (non-production only)"
 fi
 
-# Resolve CSRF_SECRET
-if [ -z "$CSRF_SECRET" ]; then
-  if [ "$NODE_ENV" = "production" ]; then
+if [ -z "${CSRF_SECRET:-}" ]; then
+  if [ "${NODE_ENV:-}" = "production" ]; then
     echo "[entrypoint] ERROR: CSRF_SECRET must be set in production" >&2
     exit 1
   fi
   echo "[entrypoint] WARNING: CSRF_SECRET not set, auto-generating (non-production only)"
 fi
 
-echo "[entrypoint] Ensuring database directory permissions..."
-DB_DIR=$(dirname "$(echo "$DATABASE_URL" | sed 's|file:||')")
-mkdir -p "$DB_DIR" 2>/dev/null || true
+# ─── Ensure DB directory exists and is writable ───────────────────────────────
+DB_PATH=$(echo "${DATABASE_URL:-file:/app/prisma/dev.db}" | sed 's|^file:||')
+DB_DIR=$(dirname "$DB_PATH")
+echo "[entrypoint] Database path: $DB_PATH"
+mkdir -p "$DB_DIR"
 
-echo "[entrypoint] Running database migrations..."
-npx prisma migrate deploy --schema=/app/prisma/schema.prisma
+if [ ! -w "$DB_DIR" ]; then
+  echo "[entrypoint] ERROR: Database directory $DB_DIR is not writable by $(id -un)" >&2
+  echo "[entrypoint] Check volume permissions." >&2
+  exit 1
+fi
 
+# ─── Run Prisma schema sync ───────────────────────────────────────────────────
+# Use migrate deploy if migrations exist, otherwise db push for fresh installs
+MIGRATIONS_DIR="/app/prisma/migrations"
+if [ -d "$MIGRATIONS_DIR" ] && [ "$(ls -A "$MIGRATIONS_DIR" 2>/dev/null)" ]; then
+  echo "[entrypoint] Running prisma migrate deploy..."
+  npx prisma migrate deploy --schema=/app/prisma/schema.prisma
+else
+  echo "[entrypoint] No migrations found, running prisma db push..."
+  npx prisma db push --schema=/app/prisma/schema.prisma --accept-data-loss
+fi
+
+# ─── Start application ────────────────────────────────────────────────────────
 echo "[entrypoint] Starting MermaidDash backend..."
 exec node dist/index.js
